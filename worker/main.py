@@ -1,0 +1,198 @@
+"""Worker CLI entrypoint. Run order: poll -> extract -> analyze -> queue.
+
+Flags:
+  --bootstrap   process everything available now (used on first install).
+  --dry-run     print what would happen; no DB writes.
+  --no-llm      skip the LLM step (items stay status='new'; useful when
+                ollama isn't running and you just want to sanity-check
+                feeds + extraction).
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from api.config import get_settings
+from api.db import SessionLocal
+from api.models import Item, ItemFeatures
+from worker.analyze import ItemPayload, analyze
+from worker.extract import get_content
+from worker.feeds import default_feeds_path, load_feeds
+from worker.ollama import OllamaClient
+from worker.poll import poll
+from worker.queue import generate_daily_queue
+
+log = logging.getLogger("worker")
+
+
+def _setup_logging(verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+
+def _existing_urls(db: Session) -> set[str]:
+    return {row[0] for row in db.execute(select(Item.url)).all()}
+
+
+def _poll_all(feeds_path: Path) -> list:
+    feeds = load_feeds(feeds_path)
+    all_items = []
+    for feed in feeds:
+        try:
+            all_items.extend(poll(feed))
+        except Exception as e:  # noqa: BLE001
+            log.error("poll failed for %s: %s", feed.id, e)
+    return all_items
+
+
+def _ingest_new_items(db: Session, parsed_items, *, dry_run: bool) -> list[str]:
+    """Insert items rows for URLs we haven't seen. Returns new item ids."""
+    existing = _existing_urls(db)
+    new_ids: list[str] = []
+    for p in parsed_items:
+        if p.url in existing:
+            continue
+        existing.add(p.url)
+
+        extracted = get_content(p.rss_content_html or p.rss_summary, p.url)
+        if dry_run:
+            log.info(
+                "[dry-run] would insert %s — content=%s words via %s",
+                p.url,
+                extracted.word_count,
+                extracted.source,
+            )
+            continue
+        item = Item(
+            url=p.url,
+            feed_id=p.feed_id,
+            title=p.title,
+            rss_summary=p.rss_summary,
+            published_at=p.published_at,
+            fetched_at=datetime.utcnow(),
+            content_html=extracted.html,
+            content_text=extracted.text,
+            word_count=extracted.word_count,
+            status="new",
+        )
+        db.add(item)
+        db.flush()
+        new_ids.append(item.id)
+        log.info("ingested %s (%d words)", p.url, extracted.word_count)
+    return new_ids
+
+
+def _analyze_pending(db: Session, client: OllamaClient | None, *, dry_run: bool) -> int:
+    items: list[Item] = list(
+        db.execute(select(Item).where(Item.status == "new")).scalars().all()
+    )
+    if not items:
+        return 0
+    if client is None:
+        log.warning("LLM disabled — leaving %d items at status='new'", len(items))
+        return 0
+
+    n_analyzed = 0
+    for item in items:
+        payload = ItemPayload(
+            title=item.title,
+            rss_summary=item.rss_summary,
+            content_text=item.content_text or "",
+            word_count=item.word_count,
+        )
+        if dry_run:
+            log.info("[dry-run] would analyze %s", item.url)
+            continue
+        try:
+            features = analyze(payload, client)
+        except Exception as e:  # noqa: BLE001
+            log.warning("analyze failed for %s: %s", item.url, e)
+            item.status = "failed"
+            db.flush()
+            continue
+        db.merge(
+            ItemFeatures(
+                item_id=item.id,
+                summary=features.summary,
+                summary_source=features.summary_source,
+                topics=features.topics,
+                content_type=features.content_type,
+                reading_minutes=features.reading_minutes,
+                depth=features.depth,
+                novelty=features.novelty,
+                quality=features.quality,
+                tone_scores=features.tone_scores,
+                dominant_tone=features.dominant_tone,
+                model=features.model,
+            )
+        )
+        item.status = "analyzed"
+        db.flush()
+        n_analyzed += 1
+    return n_analyzed
+
+
+def run(args: argparse.Namespace) -> int:
+    _setup_logging(args.verbose)
+    settings = get_settings()
+
+    feeds_path = Path(args.feeds) if args.feeds else default_feeds_path()
+    log.info("Using feeds at %s", feeds_path)
+    log.info("DB: %s", settings.sqlite_url)
+
+    parsed = _poll_all(feeds_path)
+    log.info("Polled %d total entries across feeds", len(parsed))
+
+    db: Session = SessionLocal()
+    try:
+        new_ids = _ingest_new_items(db, parsed, dry_run=args.dry_run)
+        log.info("Ingested %d new items", len(new_ids))
+
+        client = None
+        if not args.no_llm:
+            client = OllamaClient(host=settings.ollama_host, model=settings.ollama_model)
+        n = _analyze_pending(db, client, dry_run=args.dry_run)
+        log.info("Analyzed %d items", n)
+
+        if not args.dry_run:
+            db.commit()
+        else:
+            db.rollback()
+
+        if not args.dry_run:
+            queue = generate_daily_queue(db)
+            db.commit()
+            log.info("Generated daily_queue %s with %d items", queue.date, len(queue.item_ids))
+        else:
+            log.info("[dry-run] skipping daily_queue write")
+    finally:
+        db.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="feed nightly worker")
+    parser.add_argument("--bootstrap", action="store_true", help="first-run mode (currently identical to a normal run)")
+    parser.add_argument("--dry-run", action="store_true", help="print actions; don't write")
+    parser.add_argument("--no-llm", action="store_true", help="skip ollama analysis step")
+    parser.add_argument("--feeds", help="path to feeds.yaml (default: repo root)")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        return run(args)
+    except KeyboardInterrupt:
+        log.warning("interrupted")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

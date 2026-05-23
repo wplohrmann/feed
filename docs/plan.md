@@ -6,7 +6,6 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 
 | Phase | Outcome you can demo |
 |-------|----------------------|
-| 1 | Worker can poll feeds, extract content, call ollama, populate `items` + `item_features` from the CLI |
 | 2 | Open the React app, see today's queue (ranked trivially by recency), rate items with +1/-1/skip, see ratings persist |
 | 3 | Type a session query, the ranker uses LLM-derived weights, results visibly change, "Why these results?" panel works |
 | 4 | Default mode uses learned priors from your actions; actions sync to Supabase nightly |
@@ -14,35 +13,6 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 | 6 | Worker + API run under launchd; Tailscale access verified from phone |
 
 Each phase ends with a manual demo checkpoint listed at the bottom of its section.
-
----
-
-## Phase 1 — Ingestion (worker only, no UI yet)
-
-**Goal**: run `python -m worker.main --bootstrap` and end up with rows in `items` + `item_features`.
-
-1. `feeds.yaml` at repo root with 3–5 starter feeds (mix of blogs, HN top, a subreddit RSS).
-2. `worker/feeds.py`: YAML loader → list of `Feed(url, name, tags, trust)` objects. Validates with Pydantic.
-3. `worker/poll.py`: `poll(feed) -> list[ParsedItem]` using `feedparser`. Returns the URL, title, RSS summary, published_at, and raw RSS content/HTML if present. Deduplicates against existing `items.url`.
-4. `worker/extract.py`:
-   - `should_use_rss(rss_content) -> bool`: true if ≥300 words of body content.
-   - `extract_from_url(url) -> (html, text, word_count)` using `trafilatura`.
-   - Single `get_content(item)` entrypoint deciding which path to take.
-5. `worker/analyze.py`:
-   - `OllamaClient` (thin httpx wrapper over `/api/chat`, configured for JSON-only output).
-   - `analyze(item) -> ItemFeatures`: builds the prompt from spec, calls ollama, parses + validates JSON via Pydantic, applies sanity clamps and topic-synonym normalization.
-   - Two retries on parse failure, then mark `status='failed'`.
-6. `worker/topics.py`: synonym map (`machine-learning` → `ml`, etc.) + `normalize(tags)`.
-7. `worker/queue.py`: **trivial** ranker for v0 — score = `recency_decay(published_at)`. Returns top 50.
-8. `worker/main.py`: CLI entrypoint with `--bootstrap` (process all feeds now) and `--dry-run` (print, don't write). Runs the full pipeline: poll → extract → analyze → generate queue.
-
-### Demo checkpoint
-
-- `python -m worker.main --bootstrap` against ollama running locally produces:
-  - N `items` rows
-  - N `item_features` rows (or `status='failed'` rows for the ones the LLM choked on)
-  - One `daily_queue` row for today with 50 `item_ids`
-- Re-running is idempotent.
 
 ---
 
