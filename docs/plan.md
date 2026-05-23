@@ -6,7 +6,6 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 
 | Phase | Outcome you can demo |
 |-------|----------------------|
-| 0 | Empty FastAPI + React app, basic auth works, DB migrations run cleanly |
 | 1 | Worker can poll feeds, extract content, call ollama, populate `items` + `item_features` from the CLI |
 | 2 | Open the React app, see today's queue (ranked trivially by recency), rate items with +1/-1/skip, see ratings persist |
 | 3 | Type a session query, the ranker uses LLM-derived weights, results visibly change, "Why these results?" panel works |
@@ -15,33 +14,6 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 | 6 | Worker + API run under launchd; Tailscale access verified from phone |
 
 Each phase ends with a manual demo checkpoint listed at the bottom of its section.
-
----
-
-## Phase 0 — Scaffold
-
-**Goal**: empty app boots, auth works, migrations apply.
-
-### Backend
-
-1. `pyproject.toml` with: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `alembic`, `pydantic-settings`, `python-multipart`, `httpx`, `feedparser`, `trafilatura`, `pyyaml`, `scikit-learn`, `pandas`, `supabase-py`. Dev: `pytest`, `pytest-asyncio`, `respx`, `ruff`.
-2. `.env.example` with `FEED_PASSWORD`, `OLLAMA_HOST`, `OLLAMA_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, `FEED_DB_PATH`.
-3. `api/main.py`: FastAPI app with HTTP basic auth middleware reading `FEED_PASSWORD`, single `/health` endpoint.
-4. `api/models.py`: SQLAlchemy declarative models for every table in the spec.
-5. `alembic/` initialized; first migration creates all tables.
-6. `api/db.py`: session factory pointing at `FEED_DB_PATH` (default `~/feed/feed.db`).
-
-### Frontend
-
-7. `web/` — Vite + React + TS + Tailwind scaffold. shadcn/ui init. TanStack Query installed.
-8. Dev-only proxy in `vite.config.ts` from `/api/*` to `http://127.0.0.1:8000`.
-9. Hello-world page that hits `GET /api/health` with basic auth from a saved env-driven password (dev convenience; prod prompts the browser).
-
-### Demo checkpoint
-
-- `alembic upgrade head` succeeds.
-- `uvicorn api.main:app` boots; `curl -u :test http://localhost:8000/health` → 200.
-- `pnpm dev` in `web/` shows "ok" from the health endpoint.
 
 ---
 
