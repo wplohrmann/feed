@@ -1,5 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { Link, Route, Routes } from "react-router-dom";
+
+import Reader from "./pages/Reader";
+import Today from "./pages/Today";
 import { authedFetch, getPassword, setPassword } from "./lib/auth";
 
 function PasswordGate({ onSet }: { onSet: () => void }) {
@@ -44,7 +48,7 @@ function HealthBadge() {
   });
 
   if (isLoading) return <span className="text-slate-500">checking…</span>;
-  if (error) return <span className="text-red-600">api: error ({String(error)})</span>;
+  if (error) return <span className="text-red-600">api: error</span>;
   return <span className="text-emerald-600">api: {data?.status ?? "?"}</span>;
 }
 
@@ -54,12 +58,17 @@ export default function App() {
   if (!hasPassword) return <PasswordGate onSet={() => setHasPassword(true)} />;
 
   return (
-    <div className="mx-auto max-w-3xl p-6">
+    <div className="mx-auto max-w-3xl p-4 sm:p-6">
       <header className="mb-6 flex items-baseline justify-between">
-        <h1 className="text-2xl font-semibold">feed</h1>
+        <Link to="/" className="text-2xl font-semibold hover:underline">
+          feed
+        </Link>
         <HealthBadge />
       </header>
-      <p className="text-slate-500">Phase 0 scaffold. Today's queue lands in Phase 2.</p>
+      <Routes>
+        <Route path="/" element={<Today />} />
+        <Route path="/reader/:id" element={<Reader />} />
+      </Routes>
     </div>
   );
 }

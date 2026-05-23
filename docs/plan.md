@@ -6,57 +6,12 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 
 | Phase | Outcome you can demo |
 |-------|----------------------|
-| 2 | Open the React app, see today's queue (ranked trivially by recency), rate items with +1/-1/skip, see ratings persist |
 | 3 | Type a session query, the ranker uses LLM-derived weights, results visibly change, "Why these results?" panel works |
 | 4 | Default mode uses learned priors from your actions; actions sync to Supabase nightly |
 | 5 | Profiles, query history, done-for-today, mobile-friendly polish |
 | 6 | Worker + API run under launchd; Tailscale access verified from phone |
 
 Each phase ends with a manual demo checkpoint listed at the bottom of its section.
-
----
-
-## Phase 2 — API + thin UI slice
-
-**Goal**: open the React app, scroll today's queue, rate items, refresh page and see the ratings stuck.
-
-### Backend routes
-
-1. `api/routes/items.py`:
-   - `GET /api/items/today` → returns today's `daily_queue` joined with `items` + `item_features`. Includes feed name + a tone/topic-aware card payload.
-   - `GET /api/items/{id}` → full item with extracted content for the reader.
-2. `api/routes/actions.py`:
-   - `POST /api/actions` body `{item_id, action, prose?, session_id?}` → insert row into `actions`.
-   - `GET /api/actions?item_id=...` → return existing actions for an item (so UI can show "you upvoted this last week").
-3. `api/routes/sessions.py`:
-   - `POST /api/sessions` body `{query?}` → for now, creates a session row with `query=null`, `weights={}` (we'll wire the real ranker in Phase 3). Returns `session_id`.
-
-### Frontend
-
-4. `web/src/api/` thin TanStack-Query hooks for the routes above.
-5. `web/src/pages/Today.tsx`: fetches `/api/items/today`, renders cards in a single column.
-6. `web/src/components/ItemCard.tsx`: title, source, reading minutes, summary, topic chips, dominant-tone chip, +1/-1/skip buttons, Open Reader, Original link, Discuss dropdown (HN/Reddit/X/Lobsters with prefilled URL or title).
-7. `web/src/pages/Reader.tsx`: shows `content_html` cleaned via a small sanitizer, with the same action footer.
-8. `web/src/hooks/useHotkeys.ts`: `f` up, `d` down, `s` skip, `j` next, `k` prev.
-
-### Discussion links
-
-Single small helper:
-```ts
-discussLinks(url, title) → {
-  hn: `https://hn.algolia.com/?q=${encodeURIComponent(url)}`,
-  reddit: `https://www.reddit.com/search?q=url%3A${encodeURIComponent(url)}`,
-  x: `https://twitter.com/search?q=${encodeURIComponent(url)}`,
-  lobsters: `https://lobste.rs/search?q=${encodeURIComponent(url)}&what=stories`,
-}
-```
-
-### Demo checkpoint
-
-- Open `http://localhost:5173`, see 50 cards.
-- Click `f` on an item; refresh; the +1 is still there (queried from `/api/actions`).
-- Click "Open Reader" → cleaned text rendered.
-- Click Discuss → HN search opens in a new tab with the URL prefilled.
 
 ---
 
