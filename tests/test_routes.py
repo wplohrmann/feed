@@ -117,7 +117,37 @@ def test_create_session(client, auth):
         json={"query": "long-form philosophical essays", "randomness": 0.2},
         auth=auth,
     )
+    # Real query path would hit ollama; we accept 200 with degraded=True too.
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["query"] == "long-form philosophical essays"
     assert body["randomness"] == 0.2
+
+
+def test_default_mode_uses_priors_when_present(client, db_session, auth):
+    """No query, no profile, no override — session route should consult the
+    latest prior_weights row and reflect it in the response weights."""
+    from api.models import PriorWeights
+
+    db_session.add(
+        PriorWeights(
+            weights={"depth": 0.8, "topic_boost": {"philosophy": 0.5}},
+            n_observations=42,
+        )
+    )
+    db_session.commit()
+
+    res = client.post("/api/sessions", json={}, auth=auth)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "42 action" in (body["reasoning"] or "")
+    # The blend with exploration_weights (alpha=0.7 on prior) should keep depth
+    # well above the neutral 0.0 baseline.
+    assert body["weights"]["depth"] > 0.4
+
+
+def test_default_mode_without_priors_uses_neutral(client, auth):
+    res = client.post("/api/sessions", json={}, auth=auth)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "no priors" in (body["reasoning"] or "").lower() or "neutral" in (body["reasoning"] or "").lower()

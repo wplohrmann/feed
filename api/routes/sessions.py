@@ -11,19 +11,45 @@ from ..db import get_db
 from ..llm import query_to_weights
 from ..models import Profile, Session as SessionRow
 from ..queue_builder import build_queue, write_daily_queue
-from ..ranking import Weights, default_weights
+from ..ranking import Weights, blend_weights, default_weights, exploration_weights
 from ..schemas import SessionIn, SessionOut
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+# Spec: weights = 0.7 * prior_weights + 0.3 * exploration_weights
+PRIOR_BLEND = 0.7
+
+
+def _default_mode_weights(db: DbSession) -> Weights:
+    """Default mode (no query, no profile): blend the latest fitted priors
+    with exploration weights, falling back to the neutral baseline when
+    priors haven't been fit yet."""
+    # Inline import to avoid worker -> api -> worker cycles at import time.
+    from worker.priors import latest_priors  # noqa: PLC0415
+
+    row = latest_priors(db)
+    if row is None:
+        return default_weights()
+    try:
+        prior = Weights.model_validate(row.weights or {})
+    except Exception:
+        prior = default_weights()
+    return blend_weights(prior, exploration_weights(), PRIOR_BLEND)
+
+
+def _default_mode_reasoning(db: DbSession) -> str:
+    from worker.priors import latest_priors  # noqa: PLC0415
+
+    row = latest_priors(db)
+    if row is None or row.n_observations < 1:
+        return "Default mode — no priors fitted yet, using neutral baseline."
+    return f"Default mode — using learned priors from {row.n_observations} action(s)."
 
 
 def _resolve_weights(
     body: SessionIn, db: DbSession
 ) -> tuple[Weights, str | None, bool]:
-    """Return (weights, reasoning, degraded) given the session input.
-
-    Precedence: explicit weights override > profile > query > defaults.
-    """
+    """Precedence: explicit weights override > profile > query > default-mode blend."""
     if body.weights is not None:
         try:
             return Weights.model_validate(body.weights), "Manual weights override.", False
@@ -44,7 +70,7 @@ def _resolve_weights(
         result = query_to_weights(body.query)
         return result.weights, result.reasoning, result.degraded
 
-    return default_weights(), "Default mode (no query, neutral weights).", False
+    return _default_mode_weights(db), _default_mode_reasoning(db), False
 
 
 @router.post("", response_model=SessionOut)

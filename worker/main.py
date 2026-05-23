@@ -22,12 +22,14 @@ from api.config import get_settings
 from api.db import SessionLocal
 from api.models import Item, ItemFeatures
 from api.queue_builder import build_queue, write_daily_queue
-from api.ranking import default_weights
+from api.ranking import Weights, default_weights
 from worker.analyze import ItemPayload, analyze
 from worker.extract import get_content
 from worker.feeds import default_feeds_path, load_feeds
 from worker.ollama import OllamaClient
 from worker.poll import poll
+from worker.priors import fit_priors, write_priors
+from worker.sync import push_actions, push_features
 
 log = logging.getLogger("worker")
 
@@ -142,6 +144,15 @@ def _analyze_pending(db: Session, client: OllamaClient | None, *, dry_run: bool)
     return n_analyzed
 
 
+def _default_mode_weights(db: Session) -> Weights:
+    """Match the API session route's default branch: blend the latest
+    priors with exploration weights so the worker's nightly queue and the
+    UI agree."""
+    # Import inline to avoid a worker -> api -> worker dependency cycle in tests
+    from api.routes.sessions import _default_mode_weights as resolver  # noqa: PLC0415
+    return resolver(db)
+
+
 def run(args: argparse.Namespace) -> int:
     _setup_logging(args.verbose)
     settings = get_settings()
@@ -150,32 +161,56 @@ def run(args: argparse.Namespace) -> int:
     log.info("Using feeds at %s", feeds_path)
     log.info("DB: %s", settings.sqlite_url)
 
-    parsed = _poll_all(feeds_path)
-    log.info("Polled %d total entries across feeds", len(parsed))
-
     db: Session = SessionLocal()
     try:
+        # 1. Sync actions to Supabase (no-op if creds not set).
+        if not args.dry_run and not args.no_sync:
+            result = push_actions(db)
+            if result.skipped:
+                log.info("Skipping Supabase sync — %s", result.reason)
+            else:
+                log.info("Synced %d actions to Supabase", result.pushed)
+            # Optional features push; safe to skip on failure.
+            try:
+                push_features(db)
+            except Exception as e:  # noqa: BLE001
+                log.warning("push_features failed (non-fatal): %s", e)
+            db.commit()
+
+        # 2. Poll feeds.
+        parsed = _poll_all(feeds_path)
+        log.info("Polled %d total entries across feeds", len(parsed))
+
+        # 3. Ingest new items.
         new_ids = _ingest_new_items(db, parsed, dry_run=args.dry_run)
         log.info("Ingested %d new items", len(new_ids))
 
+        # 4. Analyze.
         client = None
         if not args.no_llm:
             client = OllamaClient(host=settings.ollama_host, model=settings.ollama_model)
         n = _analyze_pending(db, client, dry_run=args.dry_run)
         log.info("Analyzed %d items", n)
 
-        if not args.dry_run:
-            db.commit()
-        else:
+        if args.dry_run:
             db.rollback()
+            log.info("[dry-run] skipping priors fit and daily_queue write")
+            return 0
 
-        if not args.dry_run:
-            item_ids = build_queue(db, default_weights())
-            queue = write_daily_queue(db, item_ids)
-            db.commit()
-            log.info("Generated daily_queue %s with %d items", queue.date, len(queue.item_ids))
-        else:
-            log.info("[dry-run] skipping daily_queue write")
+        db.commit()
+
+        # 5. Fit priors.
+        fitted = fit_priors(db)
+        write_priors(db, fitted)
+        log.info("Fit priors on %d observations", fitted.n_observations)
+        db.commit()
+
+        # 6. Generate default-mode queue.
+        weights = _default_mode_weights(db)
+        item_ids = build_queue(db, weights)
+        queue = write_daily_queue(db, item_ids)
+        db.commit()
+        log.info("Generated daily_queue %s with %d items", queue.date, len(queue.item_ids))
     finally:
         db.close()
     return 0
@@ -186,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bootstrap", action="store_true", help="first-run mode (currently identical to a normal run)")
     parser.add_argument("--dry-run", action="store_true", help="print actions; don't write")
     parser.add_argument("--no-llm", action="store_true", help="skip ollama analysis step")
+    parser.add_argument("--no-sync", action="store_true", help="skip Supabase sync (sync is also skipped if no creds)")
     parser.add_argument("--feeds", help="path to feeds.yaml (default: repo root)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)

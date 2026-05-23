@@ -6,37 +6,10 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 
 | Phase | Outcome you can demo |
 |-------|----------------------|
-| 4 | Default mode uses learned priors from your actions; actions sync to Supabase nightly |
 | 5 | Profiles, query history, done-for-today, mobile-friendly polish |
 | 6 | Worker + API run under launchd; Tailscale access verified from phone |
 
 Each phase ends with a manual demo checkpoint listed at the bottom of its section.
-
----
-
-## Phase 4 — Priors + Supabase sync
-
-**Goal**: default-mode queue reflects your accumulated up/down history; ratings live in Supabase as well as locally.
-
-1. `worker/priors.py`:
-   - `fit_priors(actions_df, features_df) -> dict` using `sklearn.linear_model.LogisticRegression`.
-   - Features: depth, novelty, quality, reading_minutes (bucketed), one-hot feed_id, one-hot dominant_tone, one-hot top-N topics.
-   - Coefficients flow back into the same `weights` schema the ranker already expects.
-   - Skip rows excluded; only `up`/`down` are fit.
-   - Writes one row into `prior_weights`.
-2. `worker/sync.py`:
-   - `push_actions()`: upsert all `actions` to Supabase (`on_conflict=id`).
-   - `push_features()` (optional): upsert features so retrospective analysis off-laptop is possible.
-   - Resumable: track last `acted_at` synced in a `sync_state` row.
-3. Update `worker/main.py` order: sync → poll → extract → analyze → fit_priors → generate default queue.
-4. Update `api/routes/sessions.py` default-mode branch: blend `0.7 * prior_weights + 0.3 * exploration_weights` (where `exploration_weights` is neutral with `epsilon` bumped).
-5. UI: when default-mode is in effect, the WhyPanel reads "Default mode — using learned priors from N actions" instead of LLM reasoning.
-
-### Demo checkpoint
-
-- After ~20 manual +1/-1s, run the worker. `prior_weights` row populates.
-- Open app with no query. Items align with what you upvoted.
-- Check Supabase dashboard — actions are there.
 
 ---
 
