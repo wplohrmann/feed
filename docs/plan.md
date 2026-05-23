@@ -6,47 +6,11 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 
 | Phase | Outcome you can demo |
 |-------|----------------------|
-| 3 | Type a session query, the ranker uses LLM-derived weights, results visibly change, "Why these results?" panel works |
 | 4 | Default mode uses learned priors from your actions; actions sync to Supabase nightly |
 | 5 | Profiles, query history, done-for-today, mobile-friendly polish |
 | 6 | Worker + API run under launchd; Tailscale access verified from phone |
 
 Each phase ends with a manual demo checkpoint listed at the bottom of its section.
-
----
-
-## Phase 3 — Ranking and session queries
-
-**Goal**: type a query, the displayed queue changes accordingly, and you can see *why*.
-
-1. `api/ranking.py`:
-   - `score(features, feed_trust, weights, epsilon)` → float, exactly the formula in the spec.
-   - `default_weights()` — neutral baseline.
-   - `length_match(minutes, target)` helper.
-2. `api/llm.py`:
-   - `query_to_weights(query: str) -> WeightsResponse`: one ollama call, JSON-validated against a Pydantic model that has every weight in the spec plus `reasoning`.
-   - Falls back to `default_weights()` if the call fails or times out; returns a `degraded=True` flag so the UI can surface the failure.
-3. `api/routes/sessions.py` upgraded:
-   - `POST /api/sessions` body `{query?, randomness?, profile_id?}` →
-     - If `query`: call `query_to_weights`.
-     - Else if `profile_id`: load profile's saved weights.
-     - Else: default-mode (Phase 4 blends in priors; for now use neutral).
-     - Persist `session`, generate a queue inline (rank all items < 14d old, take 50), persist `daily_queue` (overwriting today's row).
-     - Return `{session_id, weights, reasoning, randomness, item_ids}`.
-4. Move ranking out of the worker's nightly job into a shared `ranking.py` used by both worker (for the default nightly queue) and API (for on-demand session queues).
-5. `web/src/components/QueryBar.tsx`:
-   - Text input ("Show me …").
-   - Randomness slider (epsilon).
-   - Submit → calls `POST /api/sessions`, replaces today's items in the cache.
-6. `web/src/components/WhyPanel.tsx`:
-   - Collapsed by default. Expands to show LLM `reasoning` + an editable JSON view of the weights.
-   - Edit → `POST /api/sessions` with `{weights: <edited>}` (skip the LLM step), regenerate queue.
-
-### Demo checkpoint
-
-- Type "long-form philosophical essays" — queue visibly reorders. Reasoning panel shows tone/length picks.
-- Crank epsilon to 1.0 — queue looks more random.
-- Edit `tone.philosophical` from 0.4 → 1.0 in the JSON view, regenerate, see philosophical items rise.
 
 ---
 

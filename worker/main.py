@@ -21,12 +21,13 @@ from sqlalchemy.orm import Session
 from api.config import get_settings
 from api.db import SessionLocal
 from api.models import Item, ItemFeatures
+from api.queue_builder import build_queue, write_daily_queue
+from api.ranking import default_weights
 from worker.analyze import ItemPayload, analyze
 from worker.extract import get_content
 from worker.feeds import default_feeds_path, load_feeds
 from worker.ollama import OllamaClient
 from worker.poll import poll
-from worker.queue import generate_daily_queue
 
 log = logging.getLogger("worker")
 
@@ -169,7 +170,8 @@ def run(args: argparse.Namespace) -> int:
             db.rollback()
 
         if not args.dry_run:
-            queue = generate_daily_queue(db)
+            item_ids = build_queue(db, default_weights())
+            queue = write_daily_queue(db, item_ids)
             db.commit()
             log.info("Generated daily_queue %s with %d items", queue.date, len(queue.item_ids))
         else:
