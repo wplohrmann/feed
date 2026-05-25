@@ -1,0 +1,29 @@
+# Personal feed sources. Edit freely; `trust` is a per-feed prior baked into
+# the ranker. After enough actions the prior fit will absorb effective trust;
+# this static value is just the starting point.
+
+feeds:
+  - url: https://simonwillison.net/atom/everything/
+    name: Simon Willison
+    tags: [tech, ml, llm]
+    trust: 0.9
+
+  - url: https://news.ycombinator.com/rss
+    name: Hacker News (front page)
+    tags: [tech, news, discussion]
+    trust: 0.6
+
+  - url: https://lobste.rs/rss
+    name: Lobsters
+    tags: [tech, discussion]
+    trust: 0.7
+
+  - url: https://www.reddit.com/r/MachineLearning/.rss
+    name: r/MachineLearning
+    tags: [ml, discussion]
+    trust: 0.5
+
+  - url: https://lwn.net/headlines/rss
+    name: LWN
+    tags: [tech, linux, systems]
+    trust: 0.8
