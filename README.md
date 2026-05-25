@@ -53,6 +53,7 @@ supabase/   schema.sql to paste into the Supabase SQL editor
 docs/       spec.md (current design), plan.md (remaining work),
             decisions.md (in-flight design notes)
 feeds.yaml  Your feed list
+Makefile    Common dev commands (run `make help` to list)
 ```
 
 ## Prereqs
@@ -75,20 +76,18 @@ feeds.yaml  Your feed list
 git clone git@github.com:wplohrmann/feed.git
 cd feed
 
-# Python env + deps
-uv venv --python 3.12
-uv pip install -e ".[dev]"
-
-# JS deps
-(cd web && pnpm install)
+# Python env + JS deps
+make install
 
 # Config
 cp .env.example .env
 # edit .env — at minimum set FEED_PASSWORD.
 
 # Initialize the local SQLite DB
-uv run alembic upgrade head
+make migrate
 ```
+
+Run `make help` for the full list of common commands.
 
 If you want Supabase sync, also paste `supabase/schema.sql` into the
 SQL editor of your Supabase project. Then fill in `SUPABASE_URL` and
@@ -101,20 +100,21 @@ Edit `feeds.yaml` to taste, then bootstrap the worker so today's queue
 has something in it:
 
 ```bash
-uv run python -m worker.main --bootstrap
+make bootstrap
 ```
 
 That polls every feed, fetches/extracts new articles, calls Ollama for
 each new item, fits priors if you already had any actions, and writes
 today's `daily_queue` row.
 
-Useful flags:
+`make dry-run` prints what would happen without writing to the DB. For
+the other flags, invoke the worker directly:
 
-- `--dry-run` — print what would happen; don't write to the DB.
-- `--no-llm` — skip the Ollama step (handy to verify your `feeds.yaml`
-  before paying analysis cost).
-- `--no-sync` — skip the Supabase push for this run.
-- `--feeds path/to/other.yaml` — point at a different feed list.
+```bash
+uv run python -m worker.main --no-llm
+uv run python -m worker.main --no-sync
+uv run python -m worker.main --feeds path/to/other.yaml
+```
 
 ## Running the app (dev)
 
@@ -122,12 +122,12 @@ Two terminals:
 
 ```bash
 # Terminal 1 — API on :8000
-uv run uvicorn api.main:app --reload
+make api
 ```
 
 ```bash
 # Terminal 2 — Vite dev server on :5173 (proxies /api to :8000)
-cd web && pnpm dev
+make web
 ```
 
 Open <http://localhost:5173>, enter the password from `.env`, and
@@ -165,8 +165,8 @@ card gets a violet ring. Hotkeys are ignored while typing into inputs.
 ## Tests
 
 ```bash
-uv run pytest           # unit + integration; ollama/Supabase mocked
-uv run pytest -m live   # opt-in suite that hits real network resources
+make test        # unit + integration; ollama/Supabase mocked
+make test-live   # opt-in suite that hits real network resources
 ```
 
 The whole non-live suite runs in under two seconds. Integration tests
