@@ -1,4 +1,4 @@
-"""End-to-end-ish tests for the phase-2 API surface."""
+"""End-to-end-ish tests for the API surface."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from api.models import DailyQueue, Item, ItemFeatures
 
 
-def _seed_item(db, *, url, feed_id="https://example.com/feed", title="t", published_at=None):
+def _seed_item(db, *, url, feed_id="https://example.com/feed", title="t", published_at=None, topics=None):
     item = Item(
         url=url,
         feed_id=feed_id,
@@ -24,7 +24,7 @@ def _seed_item(db, *, url, feed_id="https://example.com/feed", title="t", publis
             item_id=item.id,
             summary="hi",
             summary_source="llm",
-            topics=["ml"],
+            topics=topics or ["ml"],
             content_type="blog",
             reading_minutes=1,
             depth=0.5,
@@ -44,6 +44,7 @@ def test_today_empty(client, auth):
     assert res.status_code == 200
     body = res.json()
     assert body["items"] == []
+    assert "session_id" not in body
 
 
 def test_today_returns_queue_order(client, db_session, auth):
@@ -59,7 +60,6 @@ def test_today_returns_queue_order(client, db_session, auth):
     res = client.get("/api/items/today", auth=auth)
     body = res.json()
     assert [i["id"] for i in body["items"]] == [c.id, a.id, b.id]
-    # features rendered
     assert body["items"][0]["features"]["dominant_tone"] == "technical"
 
 
@@ -111,43 +111,54 @@ def test_post_action_missing_item(client, auth):
     assert res.status_code == 404
 
 
-def test_create_session(client, auth):
-    res = client.post(
-        "/api/sessions",
-        json={"query": "long-form philosophical essays", "randomness": 0.2},
-        auth=auth,
-    )
-    # Real query path would hit ollama; we accept 200 with degraded=True too.
+# ---- /api/weights --------------------------------------------------------
+
+
+def test_get_weights_defaults_when_no_row(client, auth):
+    res = client.get("/api/weights", auth=auth)
+    assert res.status_code == 200
+    body = res.json()
+    # Defaults from api.ranking.Weights.
+    assert body["weights"]["feed_trust"] == 1.0
+    assert body["weights"]["depth"] == 0.0
+    assert body["weights"]["p_up"] == 0.0
+    assert body["available_topics"] == []
+    assert body["updated_at"] is None
+
+
+def test_post_weights_persists_and_round_trips(client, db_session, auth):
+    payload = {"weights": {"depth": 0.7, "tone": {"philosophical": 0.6}, "p_up": 1.2}}
+    res = client.post("/api/weights", json=payload, auth=auth)
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["query"] == "long-form philosophical essays"
-    assert body["randomness"] == 0.2
+    assert body["weights"]["depth"] == 0.7
+    assert body["weights"]["tone"]["philosophical"] == 0.6
+    assert body["weights"]["p_up"] == 1.2
+    assert body["updated_at"] is not None
+
+    # Round-trip via GET.
+    res2 = client.get("/api/weights", auth=auth)
+    body2 = res2.json()
+    assert body2["weights"]["depth"] == 0.7
+    assert body2["updated_at"] is not None
 
 
-def test_default_mode_uses_priors_when_present(client, db_session, auth):
-    """No query, no profile, no override — session route should consult the
-    latest prior_weights row and reflect it in the response weights."""
-    from api.models import PriorWeights
+def test_post_weights_replaces_previous(client, auth):
+    client.post("/api/weights", json={"weights": {"depth": 0.4}}, auth=auth)
+    client.post("/api/weights", json={"weights": {"depth": 0.9, "novelty": 0.2}}, auth=auth)
+    body = client.get("/api/weights", auth=auth).json()
+    assert body["weights"]["depth"] == 0.9
+    assert body["weights"]["novelty"] == 0.2
 
-    db_session.add(
-        PriorWeights(
-            weights={"depth": 0.8, "topic_boost": {"philosophy": 0.5}},
-            n_observations=42,
-        )
-    )
+
+def test_get_weights_lists_available_topics(client, db_session, auth):
+    _seed_item(db_session, url="https://x.test/a", topics=["ml", "philosophy"])
+    _seed_item(db_session, url="https://x.test/b", topics=["ml", "rust"])
     db_session.commit()
-
-    res = client.post("/api/sessions", json={}, auth=auth)
-    assert res.status_code == 200, res.text
-    body = res.json()
-    assert "42 action" in (body["reasoning"] or "")
-    # The blend with exploration_weights (alpha=0.7 on prior) should keep depth
-    # well above the neutral 0.0 baseline.
-    assert body["weights"]["depth"] > 0.4
+    body = client.get("/api/weights", auth=auth).json()
+    assert body["available_topics"] == ["ml", "philosophy", "rust"]
 
 
-def test_default_mode_without_priors_uses_neutral(client, auth):
-    res = client.post("/api/sessions", json={}, auth=auth)
-    assert res.status_code == 200, res.text
-    body = res.json()
-    assert "no priors" in (body["reasoning"] or "").lower() or "neutral" in (body["reasoning"] or "").lower()
+def test_post_weights_unauth(client):
+    res = client.post("/api/weights", json={"weights": {}})
+    assert res.status_code == 401

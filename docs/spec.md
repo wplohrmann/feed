@@ -4,8 +4,8 @@
 
 - Replace doomscrolly social feeds with a curated **daily queue** you control.
 - Local-first: feeds, content, LLM, and API all run on your Mac. Reachable via Tailscale when remote.
-- Per-session steering via natural-language queries that compile to **transparent feature weights** you can inspect and hand-edit.
-- Every action (+1, -1, skip, prose) persists and feeds back into long-run ranking priors.
+- Steering via a small set of **hand-set linear weights** you can inspect, edit, and submit. No black-box rerankers; no per-session query LLM.
+- Every action (+1, -1, skip, prose) persists and feeds a nightly logistic-regression model whose output (`p_up`) enters the ranker as just another weighted feature.
 - No daytime RAM/CPU cost: all ingestion and LLM work happens overnight.
 
 ## Non-goals (v1)
@@ -14,6 +14,7 @@
 - Embeddings / semantic retrieval (deferred — categorical + numeric + tone + summary is enough to start).
 - Real-time updates during the workday — strictly nightly batch.
 - First-class Twitter/X (no usable RSS without bridges; punt).
+- Saved profiles, per-session natural-language queries, randomness slider. The single saved weight vector is the only knob.
 
 ---
 
@@ -24,15 +25,15 @@ Three processes on the Mac:
 1. **`feed-api`** — FastAPI on port 8000.
    - Serves the React SPA + JSON API.
    - HTTP basic auth middleware (single password from env var).
-   - Read-mostly during the day. The only writes are actions, session queries, and profile edits. **No ollama calls during the day.**
+   - Read-mostly during the day. The only writes are actions and saving the weights vector. **No ollama calls during the day, ever.**
 2. **`feed-worker`** — Python entrypoint launched by **launchd** at ~3am local.
-   - Polls RSS, fetches/extracts content, calls ollama, regenerates the daily queue, fits priors, syncs to Supabase.
+   - Polls RSS, fetches/extracts content, calls ollama for per-item features, fits the `p_up` model, scores every item, regenerates the daily queue, syncs to Supabase.
    - Idle when not running. Zero RAM/CPU cost during work hours.
 3. **`ollama`** — existing daemon. Only invoked by the nightly worker.
 
 Storage:
 
-- **Local SQLite** (`~/feed/feed.db`) — hot path. Items, features, queue, actions, profiles, query history.
+- **Local SQLite** (`~/feed/feed.db`) — hot path. Items, features, queue, actions, the single saved weights row, the fitted `p_up` model.
 - **Supabase Postgres** — durable mirror of actions (+ optionally feature rows). Satisfies the "stored persistently, not on my laptop" requirement. Worker syncs nightly; the daytime app never depends on Supabase being reachable.
 
 Why both: keeps the daytime app fast and offline-tolerant, while actions (the irreplaceable signal) live in the cloud.
@@ -69,6 +70,7 @@ item_features                          -- one row per analyzed item
   quality              numeric         -- 0..1, low-effort -> substantive
   tone_scores          jsonb           -- {technical, philosophical, journalistic, casual, sensational} sums to 1
   dominant_tone        text
+  p_up                 numeric         -- predicted P(I will +1 this item), filled nightly from prior_model. NULL until first fit.
   model                text            -- which ollama model produced this
   generated_at         timestamptz
 
@@ -77,38 +79,31 @@ actions                                 -- unified +1 / -1 / skip table
   item_id      uuid FK
   action       text                    -- 'up' | 'down' | 'skip'
   prose        text                    -- optional written feedback
-  session_id   uuid                    -- ties action to query active at the time
   acted_at     timestamptz
-
-sessions
-  id           uuid PK
-  query        text                    -- null = default mode
-  weights      jsonb                   -- the actual weights used this session
-  randomness   numeric                 -- epsilon, 0..1
-  profile_id   uuid                    -- if started from a profile
-  started_at   timestamptz
-
-profiles
-  id, name, query, weights (override), created_at, last_used_at
 
 daily_queue
   date          date PK
-  session_id    uuid
   item_ids      uuid[]                 -- ordered, 50 entries
   generated_at  timestamptz
 
-prior_weights                          -- single row, refreshed nightly
+user_weights                           -- single row. The user-set ranker weights. POSTed from the SPA, read nightly by the worker.
+  id            int PK                 -- always 1
   weights       jsonb
-  fitted_at     timestamptz
-  n_observations int
-```
+  updated_at    timestamptz
 
-`query_history` is a `SELECT DISTINCT ON (query) ... FROM sessions WHERE query IS NOT NULL ORDER BY query, started_at DESC` — no separate table.
+prior_model                            -- single row, refreshed nightly. Coefficients of the logistic regression that produces p_up.
+  id              int PK               -- always 1
+  coefficients    jsonb                -- {feature_name: coef}
+  intercept       numeric
+  feature_names   jsonb                -- ordered list of feature columns used at fit time
+  fitted_at       timestamptz
+  n_observations  int
+```
 
 ### Action semantics
 
-- **`up`** (+1): positive signal. Feeds into prior fitting as a positive label.
-- **`down`** (-1): negative signal. Feeds into prior fitting as a negative label.
+- **`up`** (+1): positive signal. Feeds into `p_up` fitting as a positive label.
+- **`down`** (-1): negative signal. Feeds into `p_up` fitting as a negative label.
 - **`skip`**: neutral dismissal. *Not* used in prior fitting. Skipped items are suppressed from the daily queue for 7 days, then eligible again.
 - *No action*: item stays in the library, fully eligible for future queues. (Persistent-library model.)
 
@@ -168,7 +163,7 @@ Robustness:
 
 ## Ranker — weighted linear scoring
 
-Score for item `i` given session weights `w`:
+Score for item `i` given the single saved weights vector `w`:
 
 ```
 score(i) =  w.feed_trust    * feed.trust[i]
@@ -176,57 +171,37 @@ score(i) =  w.feed_trust    * feed.trust[i]
          +  w.novelty       * features.novelty[i]
          +  w.quality       * features.quality[i]
          +  w.recency       * exp(-age_hours / w.half_life)
+         +  w.p_up          * features.p_up[i]
          +  Σ_t  w.tone[t]  * tone_scores[i][t]
          +  Σ_τ  w.topic[τ] * 1[τ ∈ topics[i]]
          +  w.length_pref   * length_match(reading_minutes, w.target_length)
-         +  epsilon         * uniform(0, 1)
 ```
 
-`epsilon` is the per-session **randomness slider** (0..1), surfaced in the UI next to the query box.
+`half_life` is in hours and is itself one of the weights you set.
 
-`half_life` is itself a weight the query LLM can set ("only fresh stuff" → low half-life).
+`p_up` (per item) is the output of a nightly-fit logistic regression over `(features) → P(up)`. It enters the ranker like any other column: its influence is exactly `w.p_up * p_up[i]`. `w.p_up` defaults to **0** so the learned model only contributes once you've decided you trust it.
 
-### Query → weights
+There is no per-session query, no LLM at ranking time, no epsilon. The user sets `w` directly via the **Weights** panel; it is persisted in `user_weights`; the worker reads it on its next nightly run. Submitting new weights does not regenerate the queue until 3am.
 
-One ollama call at session start. Prompt:
-
-```
-The user wants to read content matching: "{query}"
-
-Output JSON with weights for the ranker (omit any to use defaults):
-  feed_trust, depth, novelty, quality, recency, half_life,
-  tone:        {technical, philosophical, journalistic, casual, sensational}  each in [-1, 1]
-  topic_boost: {topic_name: weight}                                            each in [-1, 1]
-  target_length: short|medium|long|any
-  length_pref:   0..1
-
-Also include `reasoning`: 1-2 sentences explaining the choices.
-```
-
-The `reasoning` field is shown in a **"Why these results?"** panel in the UI, directly above an editable JSON view of the weights — so when the LLM gets it wrong you can override before generating the queue. This is the transparency knob.
-
-### Default mode (no query)
-
-```
-weights = 0.7 * prior_weights + 0.3 * exploration_weights
-```
-
-- `prior_weights`: nightly logistic regression of `action ∈ {up, down} ~ features + feed_indicator`. Becomes more personalized over time.
-- `exploration_weights`: roughly-uniform; pumps `epsilon` higher.
-- Blend ratio is a setting. If you pick a saved profile, its weights take precedence over both.
-
-Query history (recent typed queries) sits next to the saved-profile dropdown — one click to re-run.
-
-### Feedback loop
-
-Nightly, after ingestion:
+### `p_up` model (nightly)
 
 ```
 fit logistic_regression(features → up/down) over all actions where action ∈ {up, down}
-→ prior_weights
+→ coefficients, intercept stored in prior_model
 ```
 
-Skip actions are excluded from the fit (neutral signal). This is the seam where you can later swap in a fancier reranker (GBDT, embeddings + cosine) without disturbing the rest of the system — the contract is just "produce a weights dict from history".
+Features used at fit time:
+
+- `depth`, `novelty`, `quality` (continuous from `item_features`).
+- `length_{short,medium,long}` one-hots (`reading_minutes` bucketed at 5 / 20 minutes).
+- `tone_{technical,philosophical,journalistic,casual,sensational}` from `dominant_tone`.
+- `topic_<t>` one-hots for the top-15 topics in the labelled history. Tail tags collapse to none.
+
+Skip actions are excluded (neutral signal). The model is held back until at least 8 labelled examples covering both classes exist; until then `p_up` stays NULL and the ranker treats `w.p_up * NULL` as 0.
+
+After fitting, the worker scores every analyzed item in the library and writes `item_features.p_up`. This costs nothing (it's a dot product per item).
+
+This is the seam for fancier rerankers later (GBDT, embeddings + cosine): swap the model, keep the contract — `predict_p_up(features) -> float in [0, 1]` — and the ranker is unchanged.
 
 ---
 
@@ -236,10 +211,7 @@ Single SPA, mobile-friendly responsive layout.
 
 **Top of page**
 
-- Query box ("Show me …")
-- Saved-profiles dropdown + recent-queries dropdown
-- Randomness slider (epsilon)
-- "Why these results?" expandable: LLM reasoning + editable weights JSON
+- Collapsible **Weights** panel. Lists every scalar weight (`feed_trust`, `depth`, `novelty`, `quality`, `recency`, `half_life`, `p_up`, `length_pref`, `target_length`), the five tone weights, and one row per topic the worker has seen in the library. Each row is a number input (slider where the range is bounded) bound to the user's saved value. **Submit** POSTs the new weights; **Reset** reverts the form to the last saved value. A small footer reads "Applied at the next 3am refresh." — saving does not regenerate today's queue.
 
 **Card list** (today's 50, ranked)
 
@@ -258,10 +230,6 @@ Each card shows:
 
 After the 50th interaction: stats screen (counts of +1/-1/skip, topic mix, time read). Friction-gated "Give me 10 more" button with a "why?" prompt (recorded for later self-reflection, not blocking).
 
-**Profiles page**
-
-Name + save the current `(query, weights, randomness)` combo. Edit/delete. Marked `last_used_at` updates on use.
-
 ---
 
 ## Nightly batch (`feed-worker`, launchd @ 3am local)
@@ -272,8 +240,10 @@ Run order:
 2. **Poll** every feed in `feeds.yaml` via `feedparser`.
 3. **Fetch & extract** content for each new item: prefer RSS-provided HTML if substantial (≥300 words), else `trafilatura` against the URL.
 4. **Analyze**: one ollama call per `status='new'` item → `item_features`, set `status='analyzed'`.
-5. **Re-fit priors** on the full `up`/`down` history → `prior_weights`.
-6. **Generate today's `daily_queue`**: rank items < 14 days old in default mode, take top 50.
+5. **Re-fit the `p_up` model** on the full `up`/`down` history → `prior_model`.
+6. **Score `p_up`** for every `status='analyzed'` item using the fresh model; write to `item_features.p_up`.
+7. **Load `user_weights`** (neutral defaults if no row yet).
+8. **Generate today's `daily_queue`**: rank items < 14 days old, take top 50.
 
 Rough budget: ~100 new items/night × ~3s end-to-end = ~5 min. Plenty of slack.
 
@@ -304,12 +274,12 @@ feed/
   api/
     main.py            # FastAPI entrypoint
     models.py
-    routes/{items,sessions,profiles,actions}.py
+    routes/{items,actions,weights}.py
     auth.py
     ranking.py         # the linear scoring function
-    llm.py             # query -> weights, prompts
+    queue_builder.py   # eligible pool -> ranked top-50 (shared with worker)
   worker/
-    poll.py extract.py analyze.py queue.py sync.py priors.py
+    poll.py extract.py analyze.py sync.py priors.py
     main.py            # nightly entrypoint (--bootstrap, --dry-run)
   web/                 # Vite + React app
   alembic/

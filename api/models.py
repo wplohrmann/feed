@@ -84,6 +84,8 @@ class ItemFeatures(Base):
     quality: Mapped[float] = mapped_column(Numeric, nullable=False, default=0.5)
     tone_scores: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     dominant_tone: Mapped[str] = mapped_column(String, nullable=False, default="journalistic")
+    # NULL until the first p_up model has been fit and scored over the library.
+    p_up: Mapped[float | None] = mapped_column(Numeric, nullable=True)
     model: Mapped[str] = mapped_column(String, nullable=False, default="")
     generated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
@@ -99,7 +101,6 @@ class Action(Base):
     )
     action: Mapped[str] = mapped_column(String, nullable=False)  # up|down|skip
     prose: Mapped[str | None] = mapped_column(Text, nullable=True)
-    session_id: Mapped[str | None] = mapped_column(String, nullable=True)
     acted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
@@ -109,43 +110,33 @@ class Action(Base):
     )
 
 
-class Session(Base):
-    __tablename__ = "sessions"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    query: Mapped[str | None] = mapped_column(Text, nullable=True)
-    weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    randomness: Mapped[float] = mapped_column(Numeric, nullable=False, default=0.0)
-    profile_id: Mapped[str | None] = mapped_column(String, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
-
-
-class Profile(Base):
-    __tablename__ = "profiles"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
-    query: Mapped[str | None] = mapped_column(Text, nullable=True)
-    weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    randomness: Mapped[float] = mapped_column(Numeric, nullable=False, default=0.0)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
-    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
-
-
 class DailyQueue(Base):
     __tablename__ = "daily_queue"
 
     date: Mapped[str] = mapped_column(String, primary_key=True)  # ISO date yyyy-mm-dd
-    session_id: Mapped[str | None] = mapped_column(String, nullable=True)
     item_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     generated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
 
-class PriorWeights(Base):
-    __tablename__ = "prior_weights"
+class UserWeights(Base):
+    """The single saved weights row. POSTed from the SPA; consumed nightly
+    by the worker. Always id=1 (upserted)."""
+    __tablename__ = "user_weights"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
+
+
+class PriorModel(Base):
+    """The fitted logistic regression that produces p_up. Single-row
+    (latest-wins). Stores coefficients keyed by feature name plus the intercept."""
+    __tablename__ = "prior_model"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    coefficients: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    intercept: Mapped[float] = mapped_column(Numeric, nullable=False, default=0.0)
+    feature_names: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     fitted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
     n_observations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 

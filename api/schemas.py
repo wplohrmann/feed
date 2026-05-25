@@ -19,6 +19,7 @@ class FeaturesOut(BaseModel):
     quality: float
     tone_scores: dict[str, float]
     dominant_tone: str
+    p_up: float | None = None
 
 
 class ItemCard(BaseModel):
@@ -44,7 +45,6 @@ class ItemDetail(ItemCard):
 
 class TodayResponse(BaseModel):
     date: str
-    session_id: str | None
     items: list[ItemCard]
 
 
@@ -52,7 +52,6 @@ class ActionIn(BaseModel):
     item_id: str
     action: str  # up | down | skip
     prose: str | None = None
-    session_id: str | None = None
 
 
 class ActionOut(BaseModel):
@@ -62,26 +61,18 @@ class ActionOut(BaseModel):
     item_id: str
     action: str
     prose: str | None
-    session_id: str | None
     acted_at: datetime
 
 
-class SessionIn(BaseModel):
-    query: str | None = None
-    randomness: float = 0.0
-    profile_id: str | None = None
-    weights: dict | None = None  # phase-3 override
+class WeightsIn(BaseModel):
+    """Body of POST /api/weights. Schema mirrors api.ranking.Weights but
+    accepts a plain dict so the panel can submit partial updates."""
+    model_config = ConfigDict(extra="ignore")
 
-
-class SessionOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    query: str | None
     weights: dict
-    randomness: float
-    profile_id: str | None
-    started_at: datetime
-    reasoning: str | None = None
-    degraded: bool = False
-    item_ids: list[str] = []
+
+
+class WeightsOut(BaseModel):
+    weights: dict
+    available_topics: list[str]
+    updated_at: datetime | None = None

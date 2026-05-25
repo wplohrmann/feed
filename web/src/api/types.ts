@@ -9,6 +9,7 @@ export interface Features {
   quality: number;
   tone_scores: Record<string, number>;
   dominant_tone: string;
+  p_up: number | null;
 }
 
 export interface ItemCard {
@@ -30,7 +31,6 @@ export interface ItemDetail extends ItemCard {
 
 export interface TodayResponse {
   date: string;
-  session_id: string | null;
   items: ItemCard[];
 }
 
@@ -39,18 +39,25 @@ export interface ActionRecord {
   item_id: string;
   action: "up" | "down" | "skip";
   prose: string | null;
-  session_id: string | null;
   acted_at: string;
 }
 
-export interface SessionResponse {
-  id: string;
-  query: string | null;
-  weights: Record<string, unknown>;
-  randomness: number;
-  profile_id: string | null;
-  started_at: string;
-  reasoning?: string | null;
-  degraded?: boolean;
-  item_ids?: string[];
+export interface Weights {
+  feed_trust: number;
+  depth: number;
+  novelty: number;
+  quality: number;
+  recency: number;
+  half_life: number;
+  p_up: number;
+  tone: Record<string, number>;
+  topic_boost: Record<string, number>;
+  target_length: "short" | "medium" | "long" | "any";
+  length_pref: number;
+}
+
+export interface WeightsResponse {
+  weights: Weights;
+  available_topics: string[];
+  updated_at: string | null;
 }

@@ -1,7 +1,6 @@
 """Property-style tests for api.ranking."""
 from __future__ import annotations
 
-import random
 from datetime import UTC, datetime, timedelta
 
 from hypothesis import given, strategies as st
@@ -21,6 +20,7 @@ def _view(**kwargs) -> FeatureView:
         quality=kwargs.pop("quality", 0.5),
         tone_scores=kwargs.pop("tone_scores", {}),
         reading_minutes=kwargs.pop("reading_minutes", 5),
+        p_up=kwargs.pop("p_up", None),
     )
     base.update(kwargs)
     return FeatureView(**base)
@@ -34,11 +34,8 @@ def test_recency_decay_monotone():
 
 
 def test_length_match_buckets():
-    # Short prefers short articles.
     assert length_match(2, "short") > length_match(10, "short")
-    # Long ramps up with reading time.
     assert length_match(30, "long") > length_match(5, "long")
-    # Any is always 0.
     assert length_match(1, "any") == 0.0
     assert length_match(60, "any") == 0.0
 
@@ -46,11 +43,8 @@ def test_length_match_buckets():
 def test_depth_weight_monotonic_for_positive_depth():
     now = datetime.now(UTC)
     item = _view(depth=0.8)
-    w_low = Weights(depth=0.0)
-    w_high = Weights(depth=2.0)
-    # No epsilon, deterministic.
-    s_low = score(item, w_low, now=now, epsilon=0.0)
-    s_high = score(item, w_high, now=now, epsilon=0.0)
+    s_low = score(item, Weights(depth=0.0), now=now)
+    s_high = score(item, Weights(depth=2.0), now=now)
     assert s_high > s_low
 
 
@@ -58,9 +52,8 @@ def test_topic_boost_applied():
     now = datetime.now(UTC)
     item = _view(topics=["philosophy"])
     w = Weights(topic_boost={"philosophy": 3.0})
-    s = score(item, w, now=now, epsilon=0.0)
-    # Without the boost
-    s0 = score(item, Weights(), now=now, epsilon=0.0)
+    s = score(item, w, now=now)
+    s0 = score(item, Weights(), now=now)
     assert s == s0 + 3.0
 
 
@@ -72,13 +65,36 @@ def test_tone_weighted_by_score():
     assert score(technical_item, w, now=now) > score(other_item, w, now=now)
 
 
+def test_p_up_contributes_only_when_present():
+    """Items without a p_up value should not be affected by w.p_up."""
+    now = datetime.now(UTC)
+    null_item = _view(p_up=None)
+    scored_item = _view(p_up=0.9)
+    w = Weights(p_up=2.0)
+    s_null_base = score(null_item, Weights(p_up=0.0), now=now)
+    s_null = score(null_item, w, now=now)
+    s_scored_base = score(scored_item, Weights(p_up=0.0), now=now)
+    s_scored = score(scored_item, w, now=now)
+    assert s_null == s_null_base                       # NULL p_up: no contribution
+    assert s_scored == s_scored_base + 2.0 * 0.9        # present: exact linear addition
+
+
+def test_p_up_default_weight_is_zero():
+    """w.p_up defaults to 0 so the learned model is off until opted in."""
+    now = datetime.now(UTC)
+    item_high = _view(p_up=0.99)
+    item_low = _view(p_up=0.01)
+    s_high = score(item_high, Weights(), now=now)
+    s_low = score(item_low, Weights(), now=now)
+    assert s_high == s_low
+
+
 def test_rank_preserves_ids_and_respects_k():
     now = datetime.now(UTC)
     items = [_view(item_id=str(i), depth=i / 10.0) for i in range(10)]
     w = Weights(depth=1.0)
     out = rank(items, w, now=now, k=3)
     assert out == ["9", "8", "7"]
-    # Without k -> all 10.
     out_all = rank(items, w, now=now)
     assert len(out_all) == 10
 
@@ -88,16 +104,6 @@ def test_property_depth_monotonic_in_weight(depth: float, w: float):
     """For an item with non-negative depth, increasing w.depth never decreases the score."""
     now = datetime.now(UTC)
     item = _view(depth=depth)
-    s_low = score(item, Weights(depth=0.0), now=now, epsilon=0.0)
-    s_high = score(item, Weights(depth=w), now=now, epsilon=0.0)
+    s_low = score(item, Weights(depth=0.0), now=now)
+    s_high = score(item, Weights(depth=w), now=now)
     assert s_high >= s_low - 1e-9
-
-
-def test_epsilon_randomness_bounded():
-    now = datetime.now(UTC)
-    item = _view()
-    rng1 = random.Random(0)
-    rng2 = random.Random(0)
-    s1 = score(item, Weights(), now=now, epsilon=0.5, rng=rng1)
-    s2 = score(item, Weights(), now=now, epsilon=0.5, rng=rng2)
-    assert s1 == s2  # deterministic given the same rng seed

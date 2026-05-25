@@ -34,14 +34,12 @@ def get_today(db: Session = Depends(get_db), _user: str = Depends(require_auth))
     date_key = datetime.now(UTC).strftime("%Y-%m-%d")
     queue = db.get(DailyQueue, date_key)
     if queue is None or not queue.item_ids:
-        return TodayResponse(date=date_key, session_id=None, items=[])
-    # Preserve queue ordering.
+        return TodayResponse(date=date_key, items=[])
     items = db.execute(select(Item).where(Item.id.in_(queue.item_ids))).scalars().all()
     by_id = {it.id: it for it in items}
     ordered = [by_id[i] for i in queue.item_ids if i in by_id]
     return TodayResponse(
         date=queue.date,
-        session_id=queue.session_id,
         items=[_item_card(it) for it in ordered],
     )
 

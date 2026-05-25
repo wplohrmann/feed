@@ -64,7 +64,6 @@ def _serialize_action(a: Action) -> dict[str, Any]:
         "item_id": a.item_id,
         "action": a.action,
         "prose": a.prose,
-        "session_id": a.session_id,
         "acted_at": a.acted_at.isoformat(),
     }
 
@@ -82,6 +81,7 @@ def _serialize_features(f: ItemFeatures) -> dict[str, Any]:
         "quality": float(f.quality),
         "tone_scores": dict(f.tone_scores or {}),
         "dominant_tone": f.dominant_tone,
+        "p_up": float(f.p_up) if f.p_up is not None else None,
         "model": f.model,
         "generated_at": f.generated_at.isoformat(),
     }

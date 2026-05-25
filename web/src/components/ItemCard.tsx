@@ -9,12 +9,11 @@ interface Props {
   item: ItemCardData;
   selected?: boolean;
   onAction?: (a: "up" | "down" | "skip") => void;
-  sessionId?: string | null;
 }
 
 const ACTION_LABEL: Record<string, string> = { up: "+1", down: "−1", skip: "skip" };
 
-export default function ItemCard({ item, selected, onAction, sessionId }: Props) {
+export default function ItemCard({ item, selected, onAction }: Props) {
   const qc = useQueryClient();
 
   const { data: actions } = useQuery({
@@ -27,7 +26,7 @@ export default function ItemCard({ item, selected, onAction, sessionId }: Props)
 
   const mutate = useMutation({
     mutationFn: (action: "up" | "down" | "skip") =>
-      postAction({ item_id: item.id, action, session_id: sessionId ?? undefined }),
+      postAction({ item_id: item.id, action }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["actions", item.id] });
     },

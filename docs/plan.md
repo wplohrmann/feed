@@ -6,7 +6,7 @@ Companion to [`spec.md`](./spec.md). Phases are ordered so each ends in somethin
 
 | Phase | Outcome you can demo |
 |-------|----------------------|
-| 5 | Profiles, query history, done-for-today, mobile-friendly polish |
+| 5 | Done-for-today, prose feedback, mobile-friendly polish |
 | 6 | Worker + API run under launchd; Tailscale access verified from phone |
 
 Each phase ends with a manual demo checkpoint listed at the bottom of its section.
@@ -17,26 +17,21 @@ Each phase ends with a manual demo checkpoint listed at the bottom of its sectio
 
 **Goal**: feels like a real app you'd reach for in the morning.
 
-1. **Profiles page** (`web/src/pages/Profiles.tsx`):
-   - List + CRUD. Each profile = `(name, query, weights, randomness)`.
-   - Apply-profile updates the session.
-2. **Query history dropdown** in the QueryBar — last 20 distinct queries, ordered by recency.
-3. **Done-for-today state**:
+1. **Done-for-today state**:
    - After the 50th action on items in today's queue, the page replaces cards with a stats panel: counts of +1 / -1 / skip, topic mix (bar chart), estimated time read.
    - "Give me 10 more" button → friction modal asking "why?" (free text, stored as a `more_requests` row — new tiny table).
-4. **Prose feedback**:
+2. **Prose feedback**:
    - On the action buttons, a small "✎" toggle reveals a textarea. Saving submits as `prose` on the action row.
-5. **Mobile pass**:
+3. **Mobile pass**:
    - Card list collapses to single-column at narrow widths.
    - Hotkey hints hidden on touch.
    - Reader page uses `max-w-prose` typography.
-6. **Empty / error states**:
-   - "No queue for today yet" with a button to trigger a manual `POST /api/sessions` (default mode) — useful between worker runs.
-   - LLM failure on query → degraded banner offering "try again" or "use defaults".
+4. **Empty / error states**:
+   - "No queue for today yet" with copy pointing at `python -m worker.main --bootstrap`.
 
 ### Demo checkpoint
 
-- Save a "morning reading" profile, log out, log in, profile loads with one click.
+- Adjust a couple of weights, submit, reload — values persist.
 - Skip 50 items in a row → "done for today" appears.
 - Open the app on your phone over Tailscale, scroll, rate.
 
@@ -58,10 +53,10 @@ Each phase ends with a manual demo checkpoint listed at the bottom of its sectio
    - Confirm phone can reach `https://<machine>.<tailnet>.ts.net`.
 4. **README install steps**:
    - Prereqs (ollama with `qwen2.5:7b` pulled, Supabase project created, Tailscale joined).
-   - `pip install -e .`
+   - `make install`
    - `cp .env.example .env` and fill in.
-   - `alembic upgrade head`
-   - `python -m worker.main --bootstrap`
+   - `make migrate`
+   - `make bootstrap`
    - `launchctl bootstrap gui/$UID launchd/com.feed.{api,worker}.plist`
    - `tailscale serve --bg --tls 8000 http://127.0.0.1:8000`
 
@@ -80,7 +75,7 @@ Each phase ends with a manual demo checkpoint listed at the bottom of its sectio
 - `api/ranking.py`: deterministic given fixed weights + features. Property-based tests with `hypothesis`: monotonicity (raising `w.depth` can only increase score for items with positive `depth`).
 - `worker/topics.py`: synonym normalization is idempotent and case-insensitive.
 - `worker/analyze.py::parse_llm_output`: feed it real outputs, malformed outputs, missing-field outputs.
-- `api/llm.py::query_to_weights` with `respx` mocking ollama.
+- `worker/priors.py`: `predict_p_up` is deterministic given fixed coefficients; output in [0, 1].
 
 ### Integration (slower, run before merging phases)
 
@@ -95,7 +90,6 @@ Each phase ends with a manual demo checkpoint listed at the bottom of its sectio
 ### Manual
 
 - `worker/main.py --dry-run` after every `feeds.yaml` change.
-- A "shadow" mode for ranker changes: after Phase 4, optionally regenerate the queue with both old + new weights and diff the top-50 lists.
 
 ---
 
@@ -108,8 +102,9 @@ To prevent scope drift, the following are deferred and should be rejected if the
 - Native mobile app.
 - Multi-user, sharing, social features.
 - Read-state sync across multiple Macs.
-- Auto-decay of `feeds.yaml` `trust` based on actions (priors absorb this implicitly; explicit decay can wait).
+- Auto-decay of `feeds.yaml` `trust` based on actions (the `p_up` model already absorbs this implicitly; explicit decay can wait).
 - A management UI for `feeds.yaml` — editing the file is fine.
+- Saved weight presets / named profiles. The single saved weights row is enough.
 
 ---
 

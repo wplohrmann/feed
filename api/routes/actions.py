@@ -29,7 +29,6 @@ def create_action(
         item_id=body.item_id,
         action=body.action,
         prose=body.prose,
-        session_id=body.session_id,
     )
     db.add(action)
     db.commit()

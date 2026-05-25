@@ -1,9 +1,7 @@
-"""Shared queue-generation logic for the API (on-demand session queues)
-and worker (nightly default-mode queue). Phase-3 onward, this replaces
-the trivial recency-only ranker in worker.queue."""
+"""Eligible-pool selection + ranking. Shared between the worker's nightly
+queue build and any future on-demand recomputation."""
 from __future__ import annotations
 
-import random
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -52,6 +50,7 @@ def _to_view(item: Item, ft: ItemFeatures) -> FeatureView:
         quality=float(ft.quality),
         tone_scores={k: float(v) for k, v in (ft.tone_scores or {}).items()},
         reading_minutes=int(ft.reading_minutes),
+        p_up=float(ft.p_up) if ft.p_up is not None else None,
     )
 
 
@@ -60,8 +59,6 @@ def build_queue(
     weights: Weights,
     *,
     now: datetime | None = None,
-    epsilon: float = 0.0,
-    rng: random.Random | None = None,
 ) -> list[str]:
     """Return up-to-50 item_ids ranked by `weights`, with skip-suppression
     and the 14-day window applied."""
@@ -72,7 +69,7 @@ def build_queue(
         for (it, ft) in _eligible_items(db, now)
         if it.id not in suppressed
     ]
-    return rank(pool, weights, now=now, epsilon=epsilon, rng=rng, k=QUEUE_SIZE)
+    return rank(pool, weights, now=now, k=QUEUE_SIZE)
 
 
 def write_daily_queue(
@@ -80,18 +77,14 @@ def write_daily_queue(
     item_ids: list[str],
     *,
     now: datetime | None = None,
-    session_id: str | None = None,
 ) -> DailyQueue:
     now = now or datetime.now(UTC)
     date_key = now.strftime("%Y-%m-%d")
     existing = db.get(DailyQueue, date_key)
     if existing is None:
-        existing = DailyQueue(
-            date=date_key, session_id=session_id, item_ids=item_ids, generated_at=now
-        )
+        existing = DailyQueue(date=date_key, item_ids=item_ids, generated_at=now)
         db.add(existing)
     else:
-        existing.session_id = session_id
         existing.item_ids = item_ids
         existing.generated_at = now
     db.flush()

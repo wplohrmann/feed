@@ -7,7 +7,7 @@ from .auth import require_auth
 from .config import get_settings
 from .routes import actions as actions_routes
 from .routes import items as items_routes
-from .routes import sessions as sessions_routes
+from .routes import weights as weights_routes
 
 
 def create_app() -> FastAPI:
@@ -32,7 +32,7 @@ def create_app() -> FastAPI:
 
     app.include_router(items_routes.router)
     app.include_router(actions_routes.router)
-    app.include_router(sessions_routes.router)
+    app.include_router(weights_routes.router)
 
     return app
 

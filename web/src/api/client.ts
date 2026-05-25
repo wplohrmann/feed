@@ -1,5 +1,11 @@
 import { authedFetch } from "../lib/auth";
-import type { ActionRecord, ItemDetail, SessionResponse, TodayResponse } from "./types";
+import type {
+  ActionRecord,
+  ItemDetail,
+  TodayResponse,
+  Weights,
+  WeightsResponse,
+} from "./types";
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -27,7 +33,6 @@ export async function postAction(input: {
   item_id: string;
   action: "up" | "down" | "skip";
   prose?: string;
-  session_id?: string;
 }): Promise<ActionRecord> {
   return json<ActionRecord>(
     await authedFetch("/api/actions", {
@@ -38,17 +43,16 @@ export async function postAction(input: {
   );
 }
 
-export async function createSession(input: {
-  query?: string;
-  randomness?: number;
-  profile_id?: string;
-  weights?: Record<string, unknown>;
-}): Promise<SessionResponse> {
-  return json<SessionResponse>(
-    await authedFetch("/api/sessions", {
+export async function fetchWeights(): Promise<WeightsResponse> {
+  return json<WeightsResponse>(await authedFetch("/api/weights"));
+}
+
+export async function saveWeights(weights: Weights): Promise<WeightsResponse> {
+  return json<WeightsResponse>(
+    await authedFetch("/api/weights", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ weights }),
     }),
   );
 }

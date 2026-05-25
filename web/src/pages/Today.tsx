@@ -1,11 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 
-import type { SessionResponse } from "../api/types";
 import { fetchToday } from "../api/client";
 import ItemCard from "../components/ItemCard";
-import QueryBar from "../components/QueryBar";
-import WhyPanel from "../components/WhyPanel";
+import WeightsPanel from "../components/WeightsPanel";
 import { useHotkeys } from "../hooks/useHotkeys";
 
 export default function Today() {
@@ -15,7 +13,6 @@ export default function Today() {
   });
   const items = data?.items ?? [];
   const [cursor, setCursor] = useState(0);
-  const [session, setSession] = useState<SessionResponse | null>(null);
 
   useEffect(() => {
     if (cursor >= items.length && items.length > 0) {
@@ -55,8 +52,7 @@ export default function Today() {
 
   return (
     <div>
-      <QueryBar onSession={setSession} />
-      {session && <WhyPanel session={session} onSession={setSession} />}
+      <WeightsPanel />
 
       {isLoading && <p className="p-2 text-slate-500">Loading today's queue…</p>}
 
@@ -79,7 +75,7 @@ export default function Today() {
           <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
             python -m worker.main --bootstrap
           </code>
-          {" "}or type a query above.
+          .
         </div>
       )}
 
@@ -96,7 +92,6 @@ export default function Today() {
             item={it}
             selected={i === cursor}
             onAction={() => setCursor(Math.min(items.length - 1, i + 1))}
-            sessionId={session?.id ?? data?.session_id ?? null}
           />
         ))}
       </div>

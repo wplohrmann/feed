@@ -22,15 +22,15 @@ from tqdm.auto import tqdm
 
 from api.config import get_settings
 from api.db import SessionLocal
-from api.models import Item, ItemFeatures
+from api.models import Item, ItemFeatures, UserWeights
 from api.queue_builder import build_queue, write_daily_queue
-from api.ranking import Weights
+from api.ranking import Weights, default_weights
 from worker.analyze import ItemPayload, analyze
 from worker.extract import get_content
 from worker.feeds import default_feeds_path, load_feeds
 from worker.ollama import OllamaClient
 from worker.poll import poll
-from worker.priors import fit_priors, write_priors
+from worker.priors import fit_priors, predict_p_up, write_priors
 from worker.sync import push_actions, push_features
 
 log = logging.getLogger("worker")
@@ -167,13 +167,39 @@ def _analyze_pending(db: Session, client: OllamaClient | None, *, dry_run: bool)
     return n_analyzed
 
 
-def _default_mode_weights(db: Session) -> Weights:
-    """Match the API session route's default branch: blend the latest
-    priors with exploration weights so the worker's nightly queue and the
-    UI agree."""
-    # Import inline to avoid a worker -> api -> worker dependency cycle in tests
-    from api.routes.sessions import _default_mode_weights as resolver  # noqa: PLC0415
-    return resolver(db)
+def _user_weights(db: Session) -> Weights:
+    """Read the single saved weights row. Falls back to neutral defaults if
+    the user has never submitted weights."""
+    row = db.get(UserWeights, 1)
+    if row is None:
+        return default_weights()
+    try:
+        return Weights.model_validate(row.weights or {})
+    except Exception:  # noqa: BLE001
+        log.warning("user_weights row was invalid; falling back to defaults")
+        return default_weights()
+
+
+def _score_p_up(db: Session) -> int:
+    """Recompute p_up for every analyzed item under the latest model. Skips
+    when no model has been fit yet (p_up stays NULL)."""
+    from worker.priors import latest_priors  # noqa: PLC0415
+
+    model = latest_priors(db)
+    if model is None or not (model.feature_names or []):
+        log.info("p_up: no fitted model yet; leaving item_features.p_up NULL")
+        return 0
+    rows = list(db.execute(select(ItemFeatures)).scalars().all())
+    n = 0
+    with tqdm(rows, desc="p_up", unit="item", leave=False) as bar:
+        for ft in bar:
+            p = predict_p_up(ft, model)
+            if p is None:
+                continue
+            ft.p_up = p
+            n += 1
+    db.flush()
+    return n
 
 
 def run(args: argparse.Namespace) -> int:
@@ -222,14 +248,21 @@ def run(args: argparse.Namespace) -> int:
 
         db.commit()
 
-        # 5. Fit priors.
+        # 5. Fit the p_up model.
         fitted = fit_priors(db)
         write_priors(db, fitted)
-        log.info("Fit priors on %d observations", fitted.n_observations)
+        log.info("Fit p_up model on %d observations", fitted.n_observations)
         db.commit()
 
-        # 6. Generate default-mode queue.
-        weights = _default_mode_weights(db)
+        # 6. Score p_up for every analyzed item under the fresh model.
+        n_scored = _score_p_up(db)
+        log.info("Scored p_up for %d items", n_scored)
+        db.commit()
+
+        # 7. Read user-saved weights (or neutral defaults).
+        weights = _user_weights(db)
+
+        # 8. Generate today's queue.
         item_ids = build_queue(db, weights)
         queue = write_daily_queue(db, item_ids)
         db.commit()
