@@ -34,9 +34,9 @@ Format per entry:
 
 **Context.** Spec uses Postgres types (uuid, text[], jsonb, timestamptz) but our hot path is SQLite.
 
-**Choice.** UUIDs → `String` (str repr). Arrays + jsonb → SQLAlchemy `JSON` (TEXT under the hood). `timestamptz` → naive `DateTime` storing UTC; callers are responsible for not mixing in non-UTC datetimes. `daily_queue.date` → `String` ISO-date primary key (SQLite has no proper DATE column). When/if a Supabase mirror is added with full features, the Postgres side can use native types — we'll map at the sync layer.
+**Choice.** UUIDs → `String` (str repr). Arrays + jsonb → SQLAlchemy `JSON` (TEXT under the hood). `timestamptz` → `UTCDateTime` TypeDecorator: Python side is always timezone-aware UTC; SQLite storage is naive UTC strings (SQLite can't preserve tzinfo natively), with UTC reattached on read. `daily_queue.date` → `String` ISO-date primary key (SQLite has no proper DATE column). When/if a Supabase mirror is added with full features, the Postgres side can use native types — we'll map at the sync layer.
 
-**Alternatives considered.** Postgres-only via Supabase from day one — rejected by spec (daytime app must be offline-tolerant). Custom TypeDecorator wrappers for UUID — overkill given SQLite stores them as TEXT anyway.
+**Alternatives considered.** Postgres-only via Supabase from day one — rejected by spec (daytime app must be offline-tolerant). Custom TypeDecorator wrappers for UUID — overkill given SQLite stores them as TEXT anyway. Plain `DateTime(timezone=True)` for timestamps — rejected because SQLAlchemy's SQLite dialect silently drops tzinfo on roundtrip, so the flag is misleading.
 
 ## Schedule for `actions.action` enum and `items.status`
 

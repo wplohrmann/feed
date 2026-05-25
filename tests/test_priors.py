@@ -1,7 +1,7 @@
 """Tests for worker.priors.fit_priors."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -37,7 +37,7 @@ def _add(db, *, action: str, depth=0.5, quality=0.5, novelty=0.5, topics=None, d
         url=f"https://example.com/{_n[0]}",
         feed_id="https://example.com/feed",
         title="t",
-        published_at=datetime.utcnow(),
+        published_at=datetime.now(UTC),
         word_count=100,
         status="analyzed",
     )
@@ -59,7 +59,7 @@ def _add(db, *, action: str, depth=0.5, quality=0.5, novelty=0.5, topics=None, d
             model="test",
         )
     )
-    db.add(Action(item_id=item.id, action=action, acted_at=datetime.utcnow()))
+    db.add(Action(item_id=item.id, action=action, acted_at=datetime.now(UTC)))
     db.flush()
 
 

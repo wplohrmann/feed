@@ -13,7 +13,7 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -96,7 +96,7 @@ def _ingest_new_items(db: Session, parsed_items, *, dry_run: bool) -> list[str]:
                 title=p.title,
                 rss_summary=p.rss_summary,
                 published_at=p.published_at,
-                fetched_at=datetime.utcnow(),
+                fetched_at=datetime.now(UTC),
                 content_html=extracted.html,
                 content_text=extracted.text,
                 word_count=extracted.word_count,

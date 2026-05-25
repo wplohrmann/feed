@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -50,11 +50,11 @@ def _last_synced(db: Session, target: str) -> datetime | None:
 def _set_last_synced(db: Session, target: str, when: datetime) -> None:
     row = db.get(SyncState, target)
     if row is None:
-        row = SyncState(target=target, last_acted_at=when, last_synced_at=datetime.utcnow())
+        row = SyncState(target=target, last_acted_at=when, last_synced_at=datetime.now(UTC))
         db.add(row)
     else:
         row.last_acted_at = when
-        row.last_synced_at = datetime.utcnow()
+        row.last_synced_at = datetime.now(UTC)
     db.flush()
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -171,7 +171,7 @@ def fit_priors(db: Session) -> FittedPriors:
     """
     df = _load_dataframe(db)
     n_obs = len(df)
-    fitted_at = datetime.utcnow()
+    fitted_at = datetime.now(UTC)
 
     if n_obs < MIN_OBSERVATIONS or df["action"].nunique() < 2:
         log.info("priors: %d obs (< %d, or only one class) — returning defaults", n_obs, MIN_OBSERVATIONS)

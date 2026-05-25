@@ -1,7 +1,7 @@
 """Tests for api.queue_builder.build_queue (the shared ranker pipeline)."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -65,7 +65,7 @@ def _make_item(s, *, published_at, status="analyzed", topics=None, depth=0.5, qu
 
 
 def test_default_weights_prefer_recency_and_quality(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     fresh_hq = _make_item(db_session, published_at=now - timedelta(hours=1), quality=1.0)
     stale_lq = _make_item(db_session, published_at=now - timedelta(hours=20), quality=0.1)
     db_session.flush()
@@ -75,7 +75,7 @@ def test_default_weights_prefer_recency_and_quality(db_session):
 
 
 def test_excludes_old_items(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     _make_item(db_session, published_at=now - timedelta(days=30))
     in_window = _make_item(db_session, published_at=now - timedelta(days=2))
     db_session.flush()
@@ -85,7 +85,7 @@ def test_excludes_old_items(db_session):
 
 
 def test_skip_suppression(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     a = _make_item(db_session, published_at=now - timedelta(hours=2))
     db_session.add(Action(item_id=a.id, action="skip", acted_at=now - timedelta(days=2)))
     db_session.flush()
@@ -94,7 +94,7 @@ def test_skip_suppression(db_session):
 
 
 def test_excludes_unanalyzed(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     _make_item(db_session, published_at=now - timedelta(hours=1), status="new")
     _make_item(db_session, published_at=now - timedelta(hours=1), status="failed")
     db_session.flush()
@@ -102,7 +102,7 @@ def test_excludes_unanalyzed(db_session):
 
 
 def test_caps_at_queue_size(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     for i in range(QUEUE_SIZE + 10):
         _make_item(db_session, published_at=now - timedelta(hours=i))
     db_session.flush()
@@ -111,7 +111,7 @@ def test_caps_at_queue_size(db_session):
 
 
 def test_topic_boost_reorders(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     phil = _make_item(db_session, published_at=now - timedelta(hours=2), topics=["philosophy"])
     other = _make_item(db_session, published_at=now - timedelta(hours=1), topics=["sports"])
     db_session.flush()
@@ -122,7 +122,7 @@ def test_topic_boost_reorders(db_session):
 
 
 def test_write_daily_queue_overwrites(db_session):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     write_daily_queue(db_session, ["x", "y"], now=now)
     q = write_daily_queue(db_session, ["a", "b", "c"], now=now)
     assert q.item_ids == ["a", "b", "c"]

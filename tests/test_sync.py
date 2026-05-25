@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -58,7 +58,7 @@ def test_skipped_when_credentials_absent(db_session, monkeypatch):
     monkeypatch.setenv("SUPABASE_URL", "")
     monkeypatch.setenv("SUPABASE_KEY", "")
 
-    _seed(db_session, action_count=3, base_time=datetime.utcnow())
+    _seed(db_session, action_count=3, base_time=datetime.now(UTC))
     result = sync_mod.push_actions(db_session)
     assert result.skipped is True
     assert result.pushed == 0
@@ -96,7 +96,7 @@ def test_resumable_sync(db_session, monkeypatch):
     fake = _FakeClient()
     monkeypatch.setattr(sync_mod, "_get_supabase_client", lambda: fake)
 
-    base = datetime(2025, 1, 1, 12, 0, 0)
+    base = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
     _seed(db_session, action_count=3, base_time=base)
 
     r1 = sync_mod.push_actions(db_session)

@@ -1,7 +1,7 @@
 """Item-fetching routes."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -31,7 +31,7 @@ def _item_card(item: Item) -> ItemCard:
 
 @router.get("/today", response_model=TodayResponse)
 def get_today(db: Session = Depends(get_db), _user: str = Depends(require_auth)):
-    date_key = datetime.utcnow().strftime("%Y-%m-%d")
+    date_key = datetime.now(UTC).strftime("%Y-%m-%d")
     queue = db.get(DailyQueue, date_key)
     if queue is None or not queue.item_ids:
         return TodayResponse(date=date_key, session_id=None, items=[])

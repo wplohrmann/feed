@@ -1,7 +1,7 @@
 """End-to-end-ish tests for the phase-2 API surface."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from api.models import DailyQueue, Item, ItemFeatures
 
@@ -11,7 +11,7 @@ def _seed_item(db, *, url, feed_id="https://example.com/feed", title="t", publis
         url=url,
         feed_id=feed_id,
         title=title,
-        published_at=published_at or datetime.utcnow(),
+        published_at=published_at or datetime.now(UTC),
         content_html="<p>hi</p>",
         content_text="hi",
         word_count=1,
@@ -47,7 +47,7 @@ def test_today_empty(client, auth):
 
 
 def test_today_returns_queue_order(client, db_session, auth):
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     a = _seed_item(db_session, url="https://x.test/a", published_at=now - timedelta(hours=1))
     b = _seed_item(db_session, url="https://x.test/b", published_at=now - timedelta(hours=2))
     c = _seed_item(db_session, url="https://x.test/c", published_at=now - timedelta(hours=3))

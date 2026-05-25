@@ -3,14 +3,16 @@
 SQLite is the backing store, so:
   * uuids are stored as TEXT (string form).
   * jsonb / arrays use SQLAlchemy's JSON type.
-  * timestamps are TIMESTAMP (UTC, naive in storage; callers responsible).
+  * timestamps go through UTCDateTime: aware UTC in Python, stored as naive
+    UTC strings (SQLite can't preserve tzinfo natively), reattached on read.
 """
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy.types import TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -18,6 +20,26 @@ from .db import Base
 
 def _uuid() -> str:
     return str(uuid.uuid4())
+
+
+class UTCDateTime(TypeDecorator):
+    """Always-aware UTC datetime. Stores as naive UTC in SQLite (which has
+    no native tz support) and reattaches `UTC` on read."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("UTCDateTime requires timezone-aware datetimes; got naive")
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC)
 
 
 class Item(Base):
@@ -28,8 +50,8 @@ class Item(Base):
     feed_id: Mapped[str] = mapped_column(String, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False, default="")
     rss_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
-    published_at: Mapped[datetime | None] = mapped_column(nullable=True)
-    fetched_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    published_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
     content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -63,7 +85,7 @@ class ItemFeatures(Base):
     tone_scores: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     dominant_tone: Mapped[str] = mapped_column(String, nullable=False, default="journalistic")
     model: Mapped[str] = mapped_column(String, nullable=False, default="")
-    generated_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    generated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
     item: Mapped[Item] = relationship(back_populates="features")
 
@@ -78,7 +100,7 @@ class Action(Base):
     action: Mapped[str] = mapped_column(String, nullable=False)  # up|down|skip
     prose: Mapped[str | None] = mapped_column(Text, nullable=True)
     session_id: Mapped[str | None] = mapped_column(String, nullable=True)
-    acted_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    acted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
         Index("ix_actions_item_id", "item_id"),
@@ -95,7 +117,7 @@ class Session(Base):
     weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     randomness: Mapped[float] = mapped_column(Numeric, nullable=False, default=0.0)
     profile_id: Mapped[str | None] = mapped_column(String, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
 
 class Profile(Base):
@@ -106,8 +128,8 @@ class Profile(Base):
     query: Mapped[str | None] = mapped_column(Text, nullable=True)
     weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     randomness: Mapped[float] = mapped_column(Numeric, nullable=False, default=0.0)
-    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
-    last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class DailyQueue(Base):
@@ -116,7 +138,7 @@ class DailyQueue(Base):
     date: Mapped[str] = mapped_column(String, primary_key=True)  # ISO date yyyy-mm-dd
     session_id: Mapped[str | None] = mapped_column(String, nullable=True)
     item_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
-    generated_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    generated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
 
 
 class PriorWeights(Base):
@@ -124,7 +146,7 @@ class PriorWeights(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    fitted_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    fitted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))
     n_observations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
@@ -133,5 +155,5 @@ class SyncState(Base):
     __tablename__ = "sync_state"
 
     target: Mapped[str] = mapped_column(String, primary_key=True)  # 'actions', 'features', ...
-    last_acted_at: Mapped[datetime | None] = mapped_column(nullable=True)
-    last_synced_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    last_acted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_synced_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC))

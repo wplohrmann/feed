@@ -26,7 +26,7 @@ class ParsedItem:
 def _struct_time_to_dt(st: time.struct_time | None) -> datetime | None:
     if st is None:
         return None
-    return datetime.fromtimestamp(time.mktime(st), tz=UTC).replace(tzinfo=None)
+    return datetime.fromtimestamp(time.mktime(st), tz=UTC)
 
 
 def _first_content(entry) -> str | None:

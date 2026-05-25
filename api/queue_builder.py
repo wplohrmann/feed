@@ -4,7 +4,7 @@ the trivial recency-only ranker in worker.queue."""
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -65,7 +65,7 @@ def build_queue(
 ) -> list[str]:
     """Return up-to-50 item_ids ranked by `weights`, with skip-suppression
     and the 14-day window applied."""
-    now = now or datetime.utcnow()
+    now = now or datetime.now(UTC)
     suppressed = _suppressed_item_ids(db, now)
     pool = [
         _to_view(it, ft)
@@ -82,7 +82,7 @@ def write_daily_queue(
     now: datetime | None = None,
     session_id: str | None = None,
 ) -> DailyQueue:
-    now = now or datetime.utcnow()
+    now = now or datetime.now(UTC)
     date_key = now.strftime("%Y-%m-%d")
     existing = db.get(DailyQueue, date_key)
     if existing is None:

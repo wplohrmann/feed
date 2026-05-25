@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from hypothesis import given, strategies as st
 
@@ -14,7 +14,7 @@ def _view(**kwargs) -> FeatureView:
         item_id=kwargs.pop("item_id", "x"),
         feed_id="f",
         feed_trust=0.5,
-        published_at=kwargs.pop("published_at", datetime.utcnow()),
+        published_at=kwargs.pop("published_at", datetime.now(UTC)),
         topics=kwargs.pop("topics", []),
         depth=kwargs.pop("depth", 0.5),
         novelty=kwargs.pop("novelty", 0.5),
@@ -27,7 +27,7 @@ def _view(**kwargs) -> FeatureView:
 
 
 def test_recency_decay_monotone():
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     fresher = now - timedelta(hours=1)
     older = now - timedelta(hours=10)
     assert recency_decay(fresher, now, 24) > recency_decay(older, now, 24)
@@ -44,7 +44,7 @@ def test_length_match_buckets():
 
 
 def test_depth_weight_monotonic_for_positive_depth():
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     item = _view(depth=0.8)
     w_low = Weights(depth=0.0)
     w_high = Weights(depth=2.0)
@@ -55,7 +55,7 @@ def test_depth_weight_monotonic_for_positive_depth():
 
 
 def test_topic_boost_applied():
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     item = _view(topics=["philosophy"])
     w = Weights(topic_boost={"philosophy": 3.0})
     s = score(item, w, now=now, epsilon=0.0)
@@ -65,7 +65,7 @@ def test_topic_boost_applied():
 
 
 def test_tone_weighted_by_score():
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     technical_item = _view(tone_scores={"technical": 1.0})
     other_item = _view(tone_scores={"casual": 1.0})
     w = Weights(tone={"technical": 1.0})
@@ -73,7 +73,7 @@ def test_tone_weighted_by_score():
 
 
 def test_rank_preserves_ids_and_respects_k():
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     items = [_view(item_id=str(i), depth=i / 10.0) for i in range(10)]
     w = Weights(depth=1.0)
     out = rank(items, w, now=now, k=3)
@@ -86,7 +86,7 @@ def test_rank_preserves_ids_and_respects_k():
 @given(depth=st.floats(min_value=0.0, max_value=1.0), w=st.floats(min_value=0.0, max_value=5.0))
 def test_property_depth_monotonic_in_weight(depth: float, w: float):
     """For an item with non-negative depth, increasing w.depth never decreases the score."""
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     item = _view(depth=depth)
     s_low = score(item, Weights(depth=0.0), now=now, epsilon=0.0)
     s_high = score(item, Weights(depth=w), now=now, epsilon=0.0)
@@ -94,7 +94,7 @@ def test_property_depth_monotonic_in_weight(depth: float, w: float):
 
 
 def test_epsilon_randomness_bounded():
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     item = _view()
     rng1 = random.Random(0)
     rng2 = random.Random(0)
