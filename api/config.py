@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     feed_db_path: str = Field(default="~/feed/feed.db")
 
     ollama_host: str = Field(default="http://127.0.0.1:11434")
-    ollama_model: str = Field(default="deepseek-r1")
+    ollama_model: str = Field(default="deepseek-r1:8b")
 
     supabase_url: str = Field(default="")
     supabase_key: str = Field(default="")

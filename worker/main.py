@@ -12,17 +12,19 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from tqdm.auto import tqdm
 
 from api.config import get_settings
 from api.db import SessionLocal
 from api.models import Item, ItemFeatures
 from api.queue_builder import build_queue, write_daily_queue
-from api.ranking import Weights, default_weights
+from api.ranking import Weights
 from worker.analyze import ItemPayload, analyze
 from worker.extract import get_content
 from worker.feeds import default_feeds_path, load_feeds
@@ -34,12 +36,26 @@ from worker.sync import push_actions, push_features
 log = logging.getLogger("worker")
 
 
+class _TqdmLogHandler(logging.Handler):
+    """Route log records through tqdm.write so they don't shred active bars."""
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            tqdm.write(self.format(record))
+        except Exception:  # noqa: BLE001
+            self.handleError(record)
+
+
 def _setup_logging(verbose: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
+    handler = _TqdmLogHandler()
+    handler.setFormatter(
+        logging.Formatter(
+            fmt="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            datefmt="%H:%M:%S",
+        )
     )
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
 
 
 def _existing_urls(db: Session) -> set[str]:
@@ -48,49 +64,48 @@ def _existing_urls(db: Session) -> set[str]:
 
 def _poll_all(feeds_path: Path) -> list:
     feeds = load_feeds(feeds_path)
-    all_items = []
-    for feed in feeds:
-        try:
-            all_items.extend(poll(feed))
-        except Exception as e:  # noqa: BLE001
-            log.error("poll failed for %s: %s", feed.id, e)
+    all_items: list = []
+    with tqdm(feeds, desc="poll", unit="feed", leave=False) as bar:
+        for feed in bar:
+            bar.set_postfix_str(feed.name, refresh=False)
+            try:
+                got = poll(feed)
+                all_items.extend(got)
+            except Exception as e:  # noqa: BLE001
+                log.error("poll failed for %s: %s", feed.id, e)
     return all_items
 
 
 def _ingest_new_items(db: Session, parsed_items, *, dry_run: bool) -> list[str]:
     """Insert items rows for URLs we haven't seen. Returns new item ids."""
     existing = _existing_urls(db)
+    new_only = [p for p in parsed_items if p.url not in existing]
     new_ids: list[str] = []
-    for p in parsed_items:
-        if p.url in existing:
-            continue
-        existing.add(p.url)
 
-        extracted = get_content(p.rss_content_html or p.rss_summary, p.url)
-        if dry_run:
-            log.info(
-                "[dry-run] would insert %s — content=%s words via %s",
-                p.url,
-                extracted.word_count,
-                extracted.source,
+    with tqdm(new_only, desc="ingest", unit="item", leave=False) as bar:
+        for p in bar:
+            existing.add(p.url)
+            extracted = get_content(p.rss_content_html or p.rss_summary, p.url)
+            bar.set_postfix_str(f"{extracted.word_count}w {extracted.source}", refresh=False)
+            if dry_run:
+                log.debug("[dry-run] would insert %s (%d words via %s)", p.url, extracted.word_count, extracted.source)
+                continue
+            item = Item(
+                url=p.url,
+                feed_id=p.feed_id,
+                title=p.title,
+                rss_summary=p.rss_summary,
+                published_at=p.published_at,
+                fetched_at=datetime.utcnow(),
+                content_html=extracted.html,
+                content_text=extracted.text,
+                word_count=extracted.word_count,
+                status="new",
             )
-            continue
-        item = Item(
-            url=p.url,
-            feed_id=p.feed_id,
-            title=p.title,
-            rss_summary=p.rss_summary,
-            published_at=p.published_at,
-            fetched_at=datetime.utcnow(),
-            content_html=extracted.html,
-            content_text=extracted.text,
-            word_count=extracted.word_count,
-            status="new",
-        )
-        db.add(item)
-        db.flush()
-        new_ids.append(item.id)
-        log.info("ingested %s (%d words)", p.url, extracted.word_count)
+            db.add(item)
+            db.flush()
+            new_ids.append(item.id)
+            log.debug("ingested %s (%d words)", p.url, extracted.word_count)
     return new_ids
 
 
@@ -105,42 +120,50 @@ def _analyze_pending(db: Session, client: OllamaClient | None, *, dry_run: bool)
         return 0
 
     n_analyzed = 0
-    for item in items:
-        payload = ItemPayload(
-            title=item.title,
-            rss_summary=item.rss_summary,
-            content_text=item.content_text or "",
-            word_count=item.word_count,
-        )
-        if dry_run:
-            log.info("[dry-run] would analyze %s", item.url)
-            continue
-        try:
-            features = analyze(payload, client)
-        except Exception as e:  # noqa: BLE001
-            log.warning("analyze failed for %s: %s", item.url, e)
-            item.status = "failed"
-            db.flush()
-            continue
-        db.merge(
-            ItemFeatures(
-                item_id=item.id,
-                summary=features.summary,
-                summary_source=features.summary_source,
-                topics=features.topics,
-                content_type=features.content_type,
-                reading_minutes=features.reading_minutes,
-                depth=features.depth,
-                novelty=features.novelty,
-                quality=features.quality,
-                tone_scores=features.tone_scores,
-                dominant_tone=features.dominant_tone,
-                model=features.model,
+    n_failed = 0
+    t0 = time.monotonic()
+    with tqdm(items, desc="analyze", unit="item", leave=True) as bar:
+        for item in bar:
+            payload = ItemPayload(
+                title=item.title,
+                rss_summary=item.rss_summary,
+                content_text=item.content_text or "",
+                word_count=item.word_count,
             )
-        )
-        item.status = "analyzed"
-        db.flush()
-        n_analyzed += 1
+            if dry_run:
+                log.debug("[dry-run] would analyze %s", item.url)
+                continue
+            try:
+                features = analyze(payload, client)
+            except Exception as e:  # noqa: BLE001
+                n_failed += 1
+                log.warning("analyze failed for %s: %s", item.url, e)
+                item.status = "failed"
+                db.flush()
+                bar.set_postfix(ok=n_analyzed, fail=n_failed, refresh=False)
+                continue
+            db.merge(
+                ItemFeatures(
+                    item_id=item.id,
+                    summary=features.summary,
+                    summary_source=features.summary_source,
+                    topics=features.topics,
+                    content_type=features.content_type,
+                    reading_minutes=features.reading_minutes,
+                    depth=features.depth,
+                    novelty=features.novelty,
+                    quality=features.quality,
+                    tone_scores=features.tone_scores,
+                    dominant_tone=features.dominant_tone,
+                    model=features.model,
+                )
+            )
+            item.status = "analyzed"
+            db.flush()
+            n_analyzed += 1
+            bar.set_postfix(ok=n_analyzed, fail=n_failed, refresh=False)
+    elapsed = time.monotonic() - t0
+    log.info("Analyzed %d, failed %d in %.1fs (%.1fs/item)", n_analyzed, n_failed, elapsed, elapsed / max(1, len(items)))
     return n_analyzed
 
 
@@ -190,7 +213,7 @@ def run(args: argparse.Namespace) -> int:
         if not args.no_llm:
             client = OllamaClient(host=settings.ollama_host, model=settings.ollama_model)
         n = _analyze_pending(db, client, dry_run=args.dry_run)
-        log.info("Analyzed %d items", n)
+        log.debug("Analyzed %d items (summary printed above)", n)
 
         if args.dry_run:
             db.rollback()
